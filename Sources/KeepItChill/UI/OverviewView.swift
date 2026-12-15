@@ -28,6 +28,16 @@ private struct StatusCard: View {
         let chill = store.chill
         let status = Status.of(score: chill.score)
         let issues = store.visibleInsights.sorted { $0.severity.rawValue > $1.severity.rawValue }
+        Button {
+            withAnimation(Nav.animation) { store.open(.score) }
+        } label: {
+            card(chill: chill, status: status, issues: issues)
+        }
+        .buttonStyle(.card)
+        .help("Why this score?")
+    }
+
+    private func card(chill: ChillScore, status: Status, issues: [Insight]) -> some View {
         Surface(glow: status.color) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: DS.Space.l) {
@@ -68,6 +78,7 @@ private struct StatusCard: View {
                 }
             }
         }
+        .overlay(alignment: .topTrailing) { Disclosure().padding(14) }
     }
 
     private func headline(_ issues: [Insight]) -> String {
@@ -148,13 +159,13 @@ private struct MetricsGrid: View {
 
         Grid(horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
-                MetricTile(symbol: "cpu", title: "CPU", value: Fmt.percent(store.cpu.total), unit: nil,
+                MetricTile(detail: .cpu, symbol: "cpu", title: "CPU", value: Fmt.percent(store.cpu.total), unit: nil,
                            status: cpuStatus, caption: cpuCaption) {
                     Sparkline(values: store.cpuHistory, color: cpuStatus.dataColor(), maxValue: 1)
                 }
                 .help("User \(Fmt.percent(store.cpu.user)) · System \(Fmt.percent(store.cpu.system)) · \(store.machine.performanceCores)P + \(store.machine.efficiencyCores)E cores")
 
-                MetricTile(symbol: "memorychip", title: "Memory", value: Fmt.memory(m.used), unit: "of \(Fmt.memory(m.total))",
+                MetricTile(detail: .memory, symbol: "memorychip", title: "Memory", value: Fmt.memory(m.used), unit: "of \(Fmt.memory(m.total))",
                            status: memStatus, caption: m.swapUsed > 0 ? "Swap \(Fmt.memory(m.swapUsed))" : "No swap") {
                     Meter(segments: [(Double(m.app) / total, memStatus.dataColor()),
                                      (Double(m.wired) / total, DS.violet),
@@ -163,13 +174,13 @@ private struct MetricsGrid: View {
                 .help("App \(Fmt.memory(m.app)) · Wired \(Fmt.memory(m.wired)) · Compressed \(Fmt.memory(m.compressed))")
             }
             GridRow {
-                MetricTile(symbol: "internaldrive", title: "Disk", value: Fmt.bytes(d.available), unit: "free",
+                MetricTile(detail: .disk, symbol: "internaldrive", title: "Disk", value: Fmt.bytes(d.available), unit: "free",
                            status: diskStatus, caption: "Read \(Fmt.rate(d.readRate)) · Write \(Fmt.rate(d.writeRate))") {
                     Meter(d.usedFraction, color: diskStatus.dataColor(), height: 6)
                 }
                 .help("\(d.volumeName): \(Fmt.bytes(d.used)) used of \(Fmt.bytes(d.total))")
 
-                MetricTile(symbol: "arrow.down.circle", title: "Network", value: Fmt.rate(store.network.downRate), unit: "down",
+                MetricTile(detail: .network, symbol: "arrow.down.circle", title: "Network", value: Fmt.rate(store.network.downRate), unit: "down",
                            status: .good, caption: "Up \(Fmt.rate(store.network.upRate))") {
                     ZStack {
                         Sparkline(values: store.downHistory, color: DS.accent, maxValue: netTop)
@@ -189,6 +200,7 @@ private struct MetricsGrid: View {
 }
 
 private struct MetricTile<Visual: View>: View {
+    let detail: Detail
     let symbol: String
     let title: String
     let value: String
@@ -196,8 +208,18 @@ private struct MetricTile<Visual: View>: View {
     let status: Status
     let caption: String
     @ViewBuilder let visual: () -> Visual
+    @Environment(AppStore.self) private var store
 
     var body: some View {
+        Button {
+            withAnimation(Nav.animation) { store.open(detail) }
+        } label: {
+            tile
+        }
+        .buttonStyle(.card)
+    }
+
+    private var tile: some View {
         Surface(padding: 12) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 5) {
@@ -207,6 +229,7 @@ private struct MetricTile<Visual: View>: View {
                     Overline(text: title)
                     Spacer()
                     Circle().fill(status.color).frame(width: 6, height: 6)
+                    Disclosure()
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(value)
@@ -352,10 +375,21 @@ private struct TopProcessesCard: View {
 private struct ProcessRow: View {
     let app: AppUsage
     let fraction: Double
+    @Environment(AppStore.self) private var store
 
     var body: some View {
+        Button {
+            withAnimation(Nav.animation) { store.open(.app(app.id)) }
+        } label: {
+            row
+        }
+        .buttonStyle(.plain)
+        .rowHover()
+    }
+
+    private var row: some View {
         let status = Status.of(app.cpu / 300, warn: 0.5, bad: 1.0)
-        HStack(spacing: 10) {
+        return HStack(spacing: 10) {
             FileIcon(path: app.appPath, fallback: app.isSystem ? "gearshape.2" : "terminal", size: 22)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 4) {
@@ -371,10 +405,11 @@ private struct ProcessRow: View {
                 .foregroundStyle(status.valueColor)
                 .monospacedDigit()
                 .frame(width: 50, alignment: .trailing)
+            Disclosure()
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .rowHover()
+        .contentShape(Rectangle())
     }
 }
 
@@ -385,6 +420,15 @@ private struct PowerCard: View {
 
     var body: some View {
         let p = store.power
+        Button {
+            withAnimation(Nav.animation) { store.open(.power) }
+        } label: {
+            card(p)
+        }
+        .buttonStyle(.card)
+    }
+
+    private func card(_ p: PowerSnapshot) -> some View {
         Surface {
             HStack(spacing: DS.Space.m) {
                 IconTile(symbol: symbol(p), color: color(p), size: 32)
@@ -401,6 +445,7 @@ private struct PowerCard: View {
                             .foregroundStyle(Status.of(1 - health, warn: 0.2, bad: 0.35).valueColor)
                     }
                 }
+                Disclosure()
             }
         }
     }

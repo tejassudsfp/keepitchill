@@ -85,6 +85,7 @@ enum Diagnostics {
         store.setVisible(true)
         try? await Task.sleep(for: .seconds(14))   // let history, processes and nettop fill in
         store.appSort = .cpu
+        store.frozen = true   // offscreen windows come and go; don't let that count as the popover closing
 
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let suffix = appearance == .aqua ? "light" : "dark"
@@ -102,6 +103,20 @@ enum Diagnostics {
                 render(content.padding(14).frame(width: DS.width).fixedSize(horizontal: false, vertical: true).environment(store), width: DS.width, height: nil, appearance: appearance,
                        to: "\(directory)/\(tab.rawValue)-full-\(suffix).png")
             }
+
+            // Every drill-down page, plus the page for the busiest app.
+            store.tab = .overview
+            var details: [(String, Detail)] = [("score", .score), ("cpu", .cpu), ("memory", .memory),
+                                               ("disk", .disk), ("network", .network), ("power", .power)]
+            if let busiest = store.apps.max(by: { $0.cpu < $1.cpu }) { details.append(("app", .app(busiest.id))) }
+            for (name, detail) in details {
+                store.path = [detail]
+                render(RootView().environment(store), width: DS.width, height: DS.height, appearance: appearance,
+                       to: "\(directory)/detail-\(name)-\(suffix).png")
+                render(DetailView(detail: detail).padding(14).frame(width: DS.width).fixedSize(horizontal: false, vertical: true).environment(store),
+                       width: DS.width, height: nil, appearance: appearance, to: "\(directory)/detail-\(name)-full-\(suffix).png")
+            }
+            store.path = []
         }
         exit(0)
     }

@@ -40,7 +40,7 @@ Activity Monitor tells you everything and explains nothing. Keep It Chill turns 
         <img src="docs/overview-light.png" alt="Overview">
       </picture>
       <h3>Overview</h3>
-      <p>A health score out of 100, live CPU, memory, disk and network trends, and battery and thermal status. Issues are listed in plain language, such as an app that has been maxing out the CPU for several minutes, each with a suggested fix.</p>
+      <p>A health score out of 100, live CPU, memory, disk and network trends, and battery and thermal status. Issues are listed in plain language, such as an app that has been maxing out the CPU for several minutes, each with a suggested fix. Click the score, any tile or any app to drill into the details.</p>
     </td>
     <td width="50%" valign="top">
       <picture>
@@ -58,7 +58,7 @@ Activity Monitor tells you everything and explains nothing. Keep It Chill turns 
         <img src="docs/apps-light.png" alt="Apps">
       </picture>
       <h3>Apps</h3>
-      <p>Every running app with its helper processes grouped together, ranked by CPU, memory, energy use in watts, or network traffic. Quit an app from the list when it misbehaves.</p>
+      <p>Every running app with its helper processes grouped together, ranked by CPU, memory, GPU, energy use in watts, or network traffic. Click one to see its processes and everything it is using, or quit it when it misbehaves.</p>
     </td>
     <td width="50%" valign="top">
       <picture>
@@ -80,6 +80,18 @@ Activity Monitor tells you everything and explains nothing. Keep It Chill turns 
 3. Launch it. The icon appears in the menu bar.
 
 Requires macOS 14 or later, on Apple silicon or Intel. The app is signed with a Developer ID and notarized by Apple. To start it automatically, turn on **Open at login** in Settings.
+
+## Details on tap
+
+Every number on the Overview opens a page that explains it:
+
+- **Health score:** each factor the score looks at and how many points it costs right now.
+- **CPU and GPU:** usage history, every core, load averages in plain language, the busiest apps, and which apps are using the GPU.
+- **Memory:** what the memory is made of, swap, pressure, and the apps using the most.
+- **Disk:** free space, read and write activity, and which apps are doing the reading and writing.
+- **Network:** live traffic, totals since startup, and the apps behind it.
+- **Battery:** charge, power draw, health, cycles, heat and the apps using the most energy.
+- **Any app:** its CPU, memory, GPU, energy, network and disk use, every process it runs, and what it is if it's part of macOS.
 
 ## Health score
 

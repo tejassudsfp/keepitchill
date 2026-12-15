@@ -550,3 +550,41 @@ struct RowHover: ViewModifier {
 extension View {
     func rowHover() -> some View { modifier(RowHover()) }
 }
+
+/// The small chevron that marks something you can open.
+struct Disclosure: View {
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(DS.text3)
+    }
+}
+
+/// Makes a whole card tappable: its border lights up on hover and it dips slightly when pressed.
+struct CardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        CardButtonBody(configuration: configuration)
+    }
+}
+
+private struct CardButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    private let hovering = State(initialValue: false)
+
+    var body: some View {
+        configuration.label
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                    .strokeBorder(DS.accent.opacity(hovering.wrappedValue ? 0.5 : 0), lineWidth: 1)
+            )
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .animation(.easeOut(duration: 0.12), value: hovering.wrappedValue)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .contentShape(Rectangle())
+            .onHover { hovering.wrappedValue = $0 }
+    }
+}
+
+extension ButtonStyle where Self == CardButtonStyle {
+    static var card: CardButtonStyle { CardButtonStyle() }
+}

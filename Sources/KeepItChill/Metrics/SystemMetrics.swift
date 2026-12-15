@@ -11,6 +11,8 @@ struct CPUSnapshot {
     var system: Double = 0
     var perCore: [Double] = []
     var load1: Double = 0
+    var load5: Double = 0
+    var load15: Double = 0
 }
 
 final class CPUSampler {
@@ -43,7 +45,11 @@ final class CPUSampler {
 
         var snapshot = CPUSnapshot()
         var loads = [Double](repeating: 0, count: 3)
-        if getloadavg(&loads, 3) > 0 { snapshot.load1 = loads[0] }
+        if getloadavg(&loads, 3) == 3 {
+            snapshot.load1 = loads[0]
+            snapshot.load5 = loads[1]
+            snapshot.load15 = loads[2]
+        }
         guard previous.count == current.count else { return snapshot }
 
         var totalUser = 0.0, totalSystem = 0.0, totalAll = 0.0
@@ -80,6 +86,8 @@ struct MemorySnapshot {
     var swapTotal: UInt64 = 0
     var pressure: MemoryPressure = .normal
     var used: UInt64 { app + wired + compressed }
+    /// Neither used nor holding cached files.
+    var free: UInt64 { total > used + cached ? total - used - cached : 0 }
     var usedFraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
 }
 
@@ -265,6 +273,66 @@ enum GPUSampler {
             service = IOIteratorNext(iterator)
         }
         return best
+    }
+}
+
+/// Per-process GPU time, from the accumulated GPU time Apple silicon's driver keeps for each of its clients
+/// (the same numbers `ioreg` shows). Returns the share of the GPU each process used since the last call.
+/// Intel and AMD GPUs don't publish this, so there it returns an empty result.
+final class GPUClientSampler {
+    private var previous: [Int32: UInt64] = [:]
+    private var lastTime: TimeInterval = 0
+
+    /// Returns nil on the first (baseline) run, or when the previous run is too old to compare against.
+    func sample() -> [Int32: Double]? {
+        let current = Self.read()
+        let now = ProcessInfo.processInfo.systemUptime
+        defer { previous = current; lastTime = now }
+        let elapsed = now - lastTime
+        guard lastTime > 0, elapsed > 0.2, elapsed < 30 else { return nil }
+        var shares: [Int32: Double] = [:]
+        for (pid, time) in current {
+            guard let before = previous[pid], time > before else { continue }
+            shares[pid] = Double(time - before) / 1e9 / elapsed
+        }
+        return shares
+    }
+
+    private static func read() -> [Int32: UInt64] {
+        var result: [Int32: UInt64] = [:]
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator) == KERN_SUCCESS
+        else { return result }
+        defer { IOObjectRelease(iterator) }
+        var accelerator = IOIteratorNext(iterator)
+        while accelerator != 0 {
+            var children: io_iterator_t = 0
+            if IORegistryEntryGetChildIterator(accelerator, kIOServicePlane, &children) == KERN_SUCCESS {
+                var child = IOIteratorNext(children)
+                while child != 0 {
+                    if let pid = clientPID(child), let usage = property(child, "AppUsage") as? [[String: Any]] {
+                        let time = usage.reduce(UInt64(0)) { $0 + ((($1["accumulatedGPUTime"] as? NSNumber)?.uint64Value) ?? 0) }
+                        result[pid, default: 0] += time
+                    }
+                    IOObjectRelease(child)
+                    child = IOIteratorNext(children)
+                }
+                IOObjectRelease(children)
+            }
+            IOObjectRelease(accelerator)
+            accelerator = IOIteratorNext(iterator)
+        }
+        return result
+    }
+
+    /// "pid 123, WindowServer" -> 123
+    private static func clientPID(_ entry: io_registry_entry_t) -> Int32? {
+        guard let creator = property(entry, "IOUserClientCreator") as? String, creator.hasPrefix("pid ") else { return nil }
+        return Int32(creator.dropFirst(4).prefix { $0.isNumber })
+    }
+
+    private static func property(_ entry: io_registry_entry_t, _ key: String) -> Any? {
+        IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
     }
 }
 

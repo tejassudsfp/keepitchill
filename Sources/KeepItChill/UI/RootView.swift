@@ -19,20 +19,37 @@ struct RootView: View {
 
             Hairline()
 
-            ScrollView {
-                Group {
-                    switch store.tab {
-                    case .overview: OverviewView()
-                    case .apps: AppsView()
-                    case .storage: StorageView()
-                    case .settings: SettingsView()
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, DS.Space.m)
-                .padding(.bottom, DS.Space.l)
+            if let detail = store.detail {
+                DetailBar(detail: detail)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                Hairline()
             }
-            .scrollIndicators(.never)
+
+            // A ZStack so the old and new page cross-fade in place, and a fresh id so each page starts at the top.
+            ZStack {
+                ScrollView {
+                    Group {
+                        if let detail = store.detail {
+                            DetailView(detail: detail)
+                        } else {
+                            switch store.tab {
+                            case .overview: OverviewView()
+                            case .apps: AppsView()
+                            case .storage: StorageView()
+                            case .settings: SettingsView()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, DS.Space.m)
+                    .padding(.bottom, DS.Space.l)
+                }
+                .scrollIndicators(.never)
+                .id(pageKey)
+                .transition(.opacity)
+            }
+            .frame(maxHeight: .infinity)
         }
         .frame(width: DS.width, height: DS.height)
         .background(DS.bg)
@@ -52,9 +69,16 @@ struct RootView: View {
         }
         .animation(.snappy(duration: 0.22), value: store.toast?.id)
         .animation(.easeOut(duration: 0.15), value: store.confirmation?.id)
+        .animation(Nav.animation, value: store.path)
         .background(WindowVisibilityObserver { store.setVisible($0) })
         .onAppear { store.setVisible(true) }
         .onDisappear { store.setVisible(false) }
+    }
+}
+
+extension RootView {
+    private var pageKey: String {
+        store.detail.map { String(describing: $0) } ?? store.tab.rawValue
     }
 }
 

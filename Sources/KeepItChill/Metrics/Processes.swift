@@ -13,13 +13,26 @@ struct AppUsage: Identifiable {
     var memory: UInt64 = 0
     var energyW: Double = 0
     var hasEnergy = false
+    var diskRead: Double = 0       // bytes/s, only measurable for your own processes
+    var diskWrite: Double = 0
     var canQuit = false
     var isSystem = false
     var processCount: Int { pids.count }
 }
 
+/// A single process, for drilling into an app.
+struct ProcessUsage: Identifiable {
+    let pid: Int32
+    let name: String
+    let appID: String
+    var cpu: Double
+    var memory: UInt64
+    var id: Int32 { pid }
+}
+
 struct ProcessSnapshot {
     var apps: [AppUsage]
+    var processes: [ProcessUsage]
     var pidToApp: [Int32: String]
     var selfCPU: Double
     var selfMemory: UInt64
@@ -34,7 +47,7 @@ struct NetRate: Equatable {
 /// Uses `ps` (setuid, sees every process) for CPU time and names, and `proc_pid_rusage`
 /// for the extra detail macOS only exposes for your own processes: real memory footprint and energy.
 final class ProcessSampler {
-    private struct Previous { var cpuTime: Double; var energy: UInt64 }
+    private struct Previous { var cpuTime: Double; var energy: UInt64; var diskRead: UInt64; var diskWrite: UInt64 }
     private struct Row { let pid: Int32; let uid: UInt32; let rssKB: UInt64; let cpuSeconds: Double; let path: String }
 
     private var previous: [Int32: Previous] = [:]
@@ -69,6 +82,7 @@ final class ProcessSampler {
         var next: [Int32: Previous] = [:]
         var groups: [String: AppUsage] = [:]
         var pidToApp: [Int32: String] = [:]
+        var processes: [ProcessUsage] = []
         var selfCPU = 0.0
         var selfMemory: UInt64 = 0
 
@@ -77,17 +91,22 @@ final class ProcessSampler {
             let own = row.uid == myUID
             var memory = row.rssKB * 1024
             var energy: UInt64?
+            var diskRead: UInt64 = 0, diskWrite: UInt64 = 0
             if own, let usage = Self.rusage(row.pid) {
                 memory = usage.ri_phys_footprint
                 energy = usage.ri_energy_nj
+                diskRead = usage.ri_diskio_bytesread
+                diskWrite = usage.ri_diskio_byteswritten
             }
 
-            var cpu = 0.0, watts = 0.0
+            var cpu = 0.0, watts = 0.0, readRate = 0.0, writeRate = 0.0
             if let prev = previous[row.pid], elapsed > 0 {
                 cpu = max(0, row.cpuSeconds - prev.cpuTime) / elapsed * 100
                 if let energy, energy >= prev.energy { watts = Double(energy - prev.energy) / 1e9 / elapsed }
+                if diskRead >= prev.diskRead { readRate = Double(diskRead - prev.diskRead) / elapsed }
+                if diskWrite >= prev.diskWrite { writeRate = Double(diskWrite - prev.diskWrite) / elapsed }
             }
-            next[row.pid] = Previous(cpuTime: row.cpuSeconds, energy: energy ?? 0)
+            next[row.pid] = Previous(cpuTime: row.cpuSeconds, energy: energy ?? 0, diskRead: diskRead, diskWrite: diskWrite)
 
             let identity = identity(for: row.path)
             let key = identity.appPath ?? "proc:" + identity.name
@@ -97,8 +116,12 @@ final class ProcessSampler {
             if own { group.ownPids.append(row.pid) }
             group.cpu += cpu
             group.memory += memory
+            group.diskRead += readRate
+            group.diskWrite += writeRate
             if energy != nil { group.energyW += watts; group.hasEnergy = true }
             groups[key] = group
+            let processName = Self.friendlyNames[(row.path as NSString).lastPathComponent] ?? (row.path as NSString).lastPathComponent
+            processes.append(ProcessUsage(pid: row.pid, name: processName, appID: key, cpu: cpu, memory: memory))
 
             if row.pid == myPID { selfCPU = cpu; selfMemory = memory }
         }
@@ -112,7 +135,7 @@ final class ProcessSampler {
                 && !Self.protectedNames.contains(g.name) && g.appPath != myBundlePath
             return g
         }
-        return ProcessSnapshot(apps: apps, pidToApp: pidToApp, selfCPU: selfCPU, selfMemory: selfMemory)
+        return ProcessSnapshot(apps: apps, processes: processes, pidToApp: pidToApp, selfCPU: selfCPU, selfMemory: selfMemory)
     }
 
     private func identity(for path: String) -> (name: String, appPath: String?) {
@@ -211,6 +234,7 @@ struct SampleResult {
     var disk: DiskSnapshot
     var network: NetworkSnapshot
     var gpu: Double?
+    var gpuClients: [Int32: Double]?
     var power: PowerSnapshot?
     var processes: ProcessSnapshot?
 }
@@ -223,14 +247,17 @@ actor MetricsSampler {
     private let network = NetworkSampler()
     private let power = PowerSampler()
     private let processes = ProcessSampler()
+    private let gpuClients = GPUClientSampler()
 
-    func sample(includeProcesses: Bool, includePower: Bool) -> SampleResult {
+    /// `includeGPUClients` reads which apps use the GPU; cheap (about a millisecond), but only needed on screen.
+    func sample(includeProcesses: Bool, includePower: Bool, includeGPUClients: Bool = false) -> SampleResult {
         SampleResult(
             cpu: cpu.sample(),
             memory: memory.sample(),
             disk: disk.sample(),
             network: network.sample(),
             gpu: GPUSampler.utilization(),
+            gpuClients: includeGPUClients ? gpuClients.sample() : nil,
             power: includePower ? power.sample() : nil,
             processes: includeProcesses ? processes.sample() : nil
         )

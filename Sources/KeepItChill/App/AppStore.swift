@@ -16,13 +16,20 @@ enum Tab: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+/// A drill-down page, opened by tapping a tile or a row.
+enum Detail: Hashable {
+    case score, cpu, memory, disk, network, power
+    case app(String)
+}
+
 enum AppSort: String, CaseIterable, Identifiable, Hashable {
-    case cpu = "CPU", memory = "Memory", energy = "Energy", network = "Network"
+    case cpu = "CPU", memory = "Memory", gpu = "GPU", energy = "Energy", network = "Network"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .cpu: "cpu"
         case .memory: "memorychip"
+        case .gpu: "square.3.layers.3d"
         case .energy: "bolt.fill"
         case .network: "arrow.up.arrow.down"
         }
@@ -119,7 +126,11 @@ final class AppStore {
     var power = PowerSnapshot()
     var gpu: Double?
     var apps: [AppUsage] = []
+    var processes: [ProcessUsage] = []
     var appNetwork: [String: NetRate] = [:]
+    /// Share of the GPU each app used recently (1 = the whole GPU). Measured only while the window is open.
+    var appGPU: [String: Double] = [:]
+    var gpuMeasured = false
     var networkMeasured = false
     var selfCPU = 0.0
     var selfMemory: UInt64 = 0
@@ -131,16 +142,21 @@ final class AppStore {
     var diskReadHistory: [Double] = []
     var diskWriteHistory: [Double] = []
     var loadHistory: [Double] = []
+    var gpuHistory: [Double] = []
     var coreCount = max(ProcessInfo.processInfo.activeProcessorCount, 1)
     /// Set by demo mode: keeps sample data on screen instead of live sampling.
     @ObservationIgnored var frozen = false
 
     var insights: [Insight] = []
     var chill = ChillScore()
+    var chillFactors: [ChillFactor] = []
     private var snoozedUntil: [String: Date] = [:]
 
     // UI state
-    var tab: Tab = .overview
+    var tab: Tab = .overview { didSet { path = [] } }
+    /// Drill-down pages on top of the current tab; the last one is showing.
+    var path: [Detail] = []
+    var detail: Detail? { path.last }
     var appSort: AppSort = .cpu
     private(set) var isVisible = false
     var toast: Toast?
@@ -201,7 +217,8 @@ final class AppStore {
         if wantProcesses { lastProcessSample = now }
         if wantPower { lastPowerSample = now }
 
-        let result = await sampler.sample(includeProcesses: wantProcesses, includePower: wantPower)
+        let result = await sampler.sample(includeProcesses: wantProcesses, includePower: wantPower,
+                                          includeGPUClients: isVisible)
         cpu = result.cpu
         memory = result.memory
         disk = result.disk
@@ -210,10 +227,12 @@ final class AppStore {
         if let power = result.power { self.power = power }
         if let processes = result.processes {
             apps = processes.apps
+            self.processes = processes.processes
             pidToApp = processes.pidToApp
             selfCPU = processes.selfCPU
             selfMemory = processes.selfMemory
         }
+        if let clients = result.gpuClients { applyGPU(clients) }
         ticks += 1
         // The very first reading has no previous sample to diff against (CPU, network and disk read 0), so skip it.
         guard ticks > 1 else { refreshInsights(); return }
@@ -224,6 +243,7 @@ final class AppStore {
         Self.push(&diskReadHistory, result.disk.readRate)
         Self.push(&diskWriteHistory, result.disk.writeRate)
         Self.push(&loadHistory, result.cpu.load1)
+        Self.push(&gpuHistory, result.gpu ?? 0)
 
         refreshInsights()
         maybeAutoScan(now)
@@ -240,6 +260,8 @@ final class AppStore {
         if visible {
             restartLoop()          // refresh immediately on open
             startNetworkLoop()
+        } else {
+            path = []              // reopen on the tab, not deep inside a page
         }
     }
 
@@ -270,6 +292,26 @@ final class AppStore {
         networkMeasured = true
     }
 
+    private func applyGPU(_ shares: [Int32: Double]) {
+        var byApp: [String: Double] = [:]
+        for (pid, share) in shares {
+            guard let id = pidToApp[pid] else { continue }
+            byApp[id, default: 0] += share
+        }
+        appGPU = byApp
+        gpuMeasured = true
+    }
+
+    // MARK: Navigation
+
+    func open(_ detail: Detail) {
+        if path.last != detail { path.append(detail) }
+    }
+
+    func back() {
+        _ = path.popLast()
+    }
+
     // MARK: Insights
 
     private func refreshInsights() {
@@ -277,6 +319,8 @@ final class AppStore {
             now: Date(), cpuHistory: cpuHistory, memory: memory, disk: disk, power: power,
             apps: apps, upHistory: upHistory, report: report, bootTime: bootTime,
             load: cpu.load1, cores: coreCount))
+        chillFactors = ChillScore.factors(cpuAverage: cpuHistory.suffix(10).average, memory: memory, disk: disk, power: power,
+                                          loadRatio: cpu.load1 / Double(coreCount))
         chill = ChillScore.compute(cpuAverage: cpuHistory.suffix(10).average, memory: memory, disk: disk, power: power,
                                    loadRatio: cpu.load1 / Double(coreCount))
         notifier.process(visibleInsights, enabled: settings.notificationsEnabled)
@@ -298,6 +342,8 @@ final class AppStore {
         switch appSort {
         case .cpu: apps.sorted { $0.cpu > $1.cpu }
         case .memory: apps.sorted { $0.memory > $1.memory }
+        case .gpu: apps.filter { (appGPU[$0.id] ?? 0) >= 0.001 }
+            .sorted { (appGPU[$0.id] ?? 0) > (appGPU[$1.id] ?? 0) }
         case .energy: apps.filter(\.hasEnergy).sorted { $0.energyW > $1.energyW }
         case .network: apps.filter { (appNetwork[$0.id]?.total ?? 0) > 0 }
             .sorted { (appNetwork[$0.id]?.total ?? 0) > (appNetwork[$1.id]?.total ?? 0) }

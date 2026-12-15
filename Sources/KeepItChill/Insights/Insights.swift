@@ -84,26 +84,97 @@ struct ChillScore {
 
     static func compute(cpuAverage: Double, memory: MemorySnapshot, disk: DiskSnapshot, power: PowerSnapshot,
                         loadRatio: Double = 0) -> ChillScore {
-        var s = 100.0
-        s -= max(0, cpuAverage - 0.4) / 0.6 * 30
+        let lost = factors(cpuAverage: cpuAverage, memory: memory, disk: disk, power: power, loadRatio: loadRatio)
+            .reduce(0) { $0 + $1.penalty }
+        return ChillScore(score: Int(max(0, min(100, 100 - lost)).rounded()))
+    }
+
+    /// Everything the score looks at, with the points each one costs right now.
+    static func factors(cpuAverage: Double, memory: MemorySnapshot, disk: DiskSnapshot, power: PowerSnapshot,
+                        loadRatio: Double = 0) -> [ChillFactor] {
+        var result: [ChillFactor] = []
+        result.append(ChillFactor(kind: .cpu, value: "\(Fmt.percent(cpuAverage)) average",
+                                  penalty: max(0, cpuAverage - 0.4) / 0.6 * 30))
         // A long run queue (many more runnable tasks than cores) is what makes the pointer and typing stutter.
-        s -= min(15, max(0, loadRatio - 2) * 2.5)
-        switch memory.pressure {
-        case .warning: s -= 15
-        case .critical: s -= 30
-        case .normal: break
+        result.append(ChillFactor(kind: .queue, value: String(format: "%.1f tasks per core", loadRatio),
+                                  penalty: min(15, max(0, loadRatio - 2) * 2.5)))
+        let pressure: (String, Double) = switch memory.pressure {
+        case .normal: ("Normal", 0)
+        case .warning: ("Tight", 15)
+        case .critical: ("Critical", 30)
         }
-        s -= min(10, Double(memory.swapUsed) / 1e9 * 2)
+        result.append(ChillFactor(kind: .memory, value: pressure.0, penalty: pressure.1))
+        result.append(ChillFactor(kind: .swap, value: memory.swapUsed > 0 ? Fmt.memory(memory.swapUsed) : "None",
+                                  penalty: min(10, Double(memory.swapUsed) / 1e9 * 2)))
+        var diskPenalty = 0.0
         if disk.total > 0 {
-            if disk.freeFraction < 0.05 { s -= 20 } else if disk.freeFraction < 0.10 { s -= 12 } else if disk.freeFraction < 0.20 { s -= 5 }
+            if disk.freeFraction < 0.05 { diskPenalty = 20 } else if disk.freeFraction < 0.10 { diskPenalty = 12 } else if disk.freeFraction < 0.20 { diskPenalty = 5 }
         }
-        switch power.thermal {
-        case .fair: s -= 5
-        case .serious: s -= 20
-        case .critical: s -= 35
-        default: break
+        result.append(ChillFactor(kind: .disk, value: disk.total > 0 ? "\(Fmt.percent(disk.freeFraction)) free" : "Unknown",
+                                  penalty: diskPenalty))
+        let heat: (String, Double) = switch power.thermal {
+        case .fair: ("Warm", 5)
+        case .serious: ("Hot", 20)
+        case .critical: ("Throttling", 35)
+        default: ("Cool", 0)
         }
-        return ChillScore(score: Int(max(0, min(100, s)).rounded()))
+        result.append(ChillFactor(kind: .heat, value: heat.0, penalty: heat.1))
+        return result
+    }
+}
+
+/// One input to the chill score and the points it costs.
+struct ChillFactor: Identifiable {
+    enum Kind { case cpu, queue, memory, swap, disk, heat }
+    let kind: Kind
+    let value: String
+    let penalty: Double
+    var id: Kind { kind }
+
+    var title: String {
+        switch kind {
+        case .cpu: "CPU load"
+        case .queue: "Waiting work"
+        case .memory: "Memory pressure"
+        case .swap: "Swap"
+        case .disk: "Disk space"
+        case .heat: "Heat"
+        }
+    }
+
+    var symbol: String {
+        switch kind {
+        case .cpu: "cpu"
+        case .queue: "hourglass"
+        case .memory: "memorychip"
+        case .swap: "arrow.left.arrow.right"
+        case .disk: "internaldrive"
+        case .heat: "thermometer.medium"
+        }
+    }
+
+    /// How the factor reads mid-sentence ("mostly to …").
+    var phrase: String {
+        switch kind {
+        case .cpu: "CPU load"
+        case .queue: "work piling up"
+        case .memory: "memory pressure"
+        case .swap: "swap"
+        case .disk: "low disk space"
+        case .heat: "heat"
+        }
+    }
+
+    /// The most a factor can cost, so the UI can show how close it is to its worst.
+    var maxPenalty: Double {
+        switch kind {
+        case .cpu: 30
+        case .queue: 15
+        case .memory: 30
+        case .swap: 10
+        case .disk: 20
+        case .heat: 35
+        }
     }
 }
 

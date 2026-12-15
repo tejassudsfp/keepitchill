@@ -14,18 +14,16 @@ struct AppsView: View {
             Segmented(options: AppSort.allCases.map { SegmentOption(value: $0, label: $0.rawValue) },
                       selection: $store.appSort, height: 24)
 
-            if store.appSort == .network, !store.networkMeasured {
+            if let measuring = measuringMessage {
                 Surface {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
-                        Text("Measuring which apps use the network… about 10 seconds.")
-                            .font(.dsBody).foregroundStyle(DS.text2)
+                        Text(measuring).font(.dsBody).foregroundStyle(DS.text2)
                     }
                 }
             } else if rows.isEmpty {
                 Surface {
-                    Text(store.appSort == .network ? "No app is using the network right now." : "Gathering data…")
-                        .font(.dsBody).foregroundStyle(DS.text2)
+                    Text(emptyMessage).font(.dsBody).foregroundStyle(DS.text2)
                 }
             } else {
                 Surface(padding: 4) {
@@ -33,7 +31,7 @@ struct AppsView: View {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, app in
                             if index > 0 { Hairline(inset: 48) }
                             AppRow(app: app, sort: store.appSort, fraction: value(app) / top,
-                                   net: store.appNetwork[app.id] ?? NetRate())
+                                   net: store.appNetwork[app.id] ?? NetRate(), gpu: store.appGPU[app.id] ?? 0)
                         }
                     }
                 }
@@ -47,10 +45,27 @@ struct AppsView: View {
         }
     }
 
+    private var measuringMessage: String? {
+        switch store.appSort {
+        case .network where !store.networkMeasured: "Measuring which apps use the network… about 10 seconds."
+        case .gpu where !store.gpuMeasured: "Measuring which apps use the GPU…"
+        default: nil
+        }
+    }
+
+    private var emptyMessage: String {
+        switch store.appSort {
+        case .network: "No app is using the network right now."
+        case .gpu: "No app is using the GPU right now."
+        default: "Gathering data…"
+        }
+    }
+
     private func value(_ app: AppUsage) -> Double {
         switch store.appSort {
         case .cpu: app.cpu
         case .memory: Double(app.memory)
+        case .gpu: store.appGPU[app.id] ?? 0
         case .energy: app.energyW
         case .network: store.appNetwork[app.id]?.total ?? 0
         }
@@ -58,8 +73,9 @@ struct AppsView: View {
 
     private func footnote(_ sort: AppSort) -> String {
         switch sort {
-        case .cpu: "Helpers are grouped under their app. 100% means one full core, like Activity Monitor. Hover a row to quit it, or right-click for more."
+        case .cpu: "Helpers are grouped under their app. 100% means one full core, like Activity Monitor. Click an app for details, or hover to quit it."
         case .memory: "Your apps show their real memory footprint; system processes show resident memory."
+        case .gpu: "Share of the GPU's time each app used over the last few seconds. WindowServer draws everything on screen, so it always uses some."
         case .energy: "Measured power for apps running as you. macOS doesn't expose this for system processes."
         case .network: "Averaged over the last few seconds while this window is open."
         }
@@ -112,6 +128,7 @@ private struct AppRow: View {
     let sort: AppSort
     let fraction: Double
     let net: NetRate
+    let gpu: Double
     @Environment(AppStore.self) private var store
     private let hovering = State(initialValue: false)
 
@@ -140,6 +157,8 @@ private struct AppRow: View {
             ZStack {
                 if hovering.wrappedValue, app.canQuit {
                     IconButton(symbol: "xmark", help: "Quit \(app.name)") { store.confirmQuit(app.id) }
+                } else {
+                    Disclosure()
                 }
             }
             .frame(width: 26)
@@ -150,6 +169,7 @@ private struct AppRow: View {
         .background(hovering.wrappedValue ? DS.raised.opacity(0.7) : Color.clear,
                     in: RoundedRectangle(cornerRadius: DS.Radius.tile, style: .continuous))
         .contentShape(Rectangle())
+        .onTapGesture { withAnimation(Nav.animation) { store.open(.app(app.id)) } }
         .onHover { hovering.wrappedValue = $0 }
         .contextMenu {
             if app.canQuit {
@@ -171,6 +191,7 @@ private struct AppRow: View {
         switch sort {
         case .cpu: Fmt.cpu(app.cpu)
         case .memory: Fmt.memory(app.memory)
+        case .gpu: Fmt.percent(gpu)
         case .energy: Fmt.watts(app.energyW)
         case .network: "↓ \(Fmt.rate(net.down))"
         }
@@ -180,6 +201,7 @@ private struct AppRow: View {
         switch sort {
         case .cpu: Fmt.memory(app.memory)
         case .memory: "\(Fmt.cpu(app.cpu)) CPU"
+        case .gpu: "\(Fmt.cpu(app.cpu)) CPU"
         case .energy: "\(Fmt.cpu(app.cpu)) CPU"
         case .network: "↑ \(Fmt.rate(net.up))"
         }
