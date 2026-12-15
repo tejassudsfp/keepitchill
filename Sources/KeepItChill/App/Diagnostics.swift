@@ -1,0 +1,125 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+/// `KeepItChill --report` prints a one-off health check to the terminal and exits.
+/// Add `--scan` to include a storage scan. Handy for scripting, and for checking the numbers.
+enum Diagnostics {
+    static func runIfRequested() {
+        let args = CommandLine.arguments
+        guard args.contains("--report") else { return }
+
+        let cpuSampler = CPUSampler(), memorySampler = MemorySampler(), diskSampler = DiskSampler()
+        let networkSampler = NetworkSampler(), processSampler = ProcessSampler()
+        _ = cpuSampler.sample(); _ = diskSampler.sample(); _ = networkSampler.sample(); _ = processSampler.sample()
+        Thread.sleep(forTimeInterval: 2)
+
+        let cpu = cpuSampler.sample()
+        let memory = memorySampler.sample()
+        let disk = diskSampler.sample()
+        let network = networkSampler.sample()
+        let power = PowerSampler().sample()
+        let apps = processSampler.sample()?.apps ?? []
+        let machine = MachineInfo.current
+
+        print("Keep It Chill report: \(machine.chip), \(Fmt.memory(machine.memory)), \(machine.osVersion)\n")
+        let gpu: String = GPUSampler.utilization().map { ", GPU \(Fmt.percent($0))" } ?? ""
+        print("CPU      \(Fmt.percent(cpu.total)) (user \(Fmt.percent(cpu.user)), system \(Fmt.percent(cpu.system))), load \(String(format: "%.2f", cpu.load1))\(gpu)")
+        print("Memory   \(Fmt.memory(memory.used)) of \(Fmt.memory(memory.total)) used (app \(Fmt.memory(memory.app)), wired \(Fmt.memory(memory.wired)), compressed \(Fmt.memory(memory.compressed))), swap \(Fmt.memory(memory.swapUsed)), pressure \(memory.pressure)")
+        print("Disk     \(Fmt.bytes(disk.available)) free of \(Fmt.bytes(disk.total)), read \(Fmt.rate(disk.readRate)), write \(Fmt.rate(disk.writeRate))")
+        print("Network  ↓ \(Fmt.rate(network.downRate))  ↑ \(Fmt.rate(network.upRate))")
+        if power.hasBattery {
+            let remaining = power.minutesRemaining.map { ", \(Fmt.minutes($0)) remaining" } ?? ""
+            let draw = power.systemWatts.map { ", drawing \(Fmt.watts($0))" } ?? ""
+            let health = power.health.map { ", health \(Fmt.percent($0))" } ?? ""
+            print("Battery  \(power.percent)%\(power.isCharging ? " charging" : power.onAC ? " on AC" : " on battery")\(remaining)\(draw)\(health), \(power.cycleCount ?? 0) cycles")
+        }
+        print("Thermal  \(power.thermal.label)\n")
+
+        let topCPU: [String] = apps.sorted { $0.cpu > $1.cpu }.prefix(5).map { "\($0.name) \(Fmt.cpu($0.cpu))" }
+        let topMemory: [String] = apps.sorted { $0.memory > $1.memory }.prefix(5).map { "\($0.name) \(Fmt.memory($0.memory))" }
+        let topEnergy: [String] = apps.filter(\.hasEnergy).sorted { $0.energyW > $1.energyW }.prefix(5).map { "\($0.name) \(Fmt.watts($0.energyW))" }
+        print("Top CPU:    \(topCPU.joined(separator: ", "))")
+        print("Top memory: \(topMemory.joined(separator: ", "))")
+        print("Top energy: \(topEnergy.joined(separator: ", "))\n")
+
+        var report: StorageReport?
+        if args.contains("--scan") {
+            print("Scanning storage…")
+            let start = Date()
+            report = StorageScanner(thresholdBytes: 250_000_000).run { _ in }
+            report?.save()   // the app picks this up on launch
+            if let report {
+                print("Scanned \(Fmt.count(report.fileCount)) files (\(Fmt.bytes(report.homeBytes))) in \(String(format: "%.1f", Date().timeIntervalSince(start)))s")
+                print("Quick wins:")
+                for item in report.reclaimables { print("  \(item.safe ? "✓" : "·") \(item.title): \(Fmt.bytes(item.size))") }
+                print("Biggest files:")
+                for item in report.bigFiles.prefix(10) { print("  \(Fmt.bytes(item.size).padding(toLength: 9, withPad: " ", startingAt: 0)) \(Fmt.path(item.path))") }
+                let folders: [String] = report.folders.prefix(6).map { "\($0.name) \(Fmt.bytes($0.size))" }
+                let bigApps: [String] = report.apps.prefix(5).map { "\($0.name) \(Fmt.bytes($0.size))" }
+                print("Folders: \(folders.joined(separator: ", "))")
+                print("Apps: \(bigApps.joined(separator: ", "))\n")
+            }
+        }
+
+        let insights = InsightEngine().evaluate(InsightContext(
+            now: Date(), cpuHistory: [cpu.total], memory: memory, disk: disk, power: power,
+            apps: apps, upHistory: [], report: report ?? StorageReport.load(), bootTime: Sysctl.bootTime,
+            load: cpu.load1, cores: ProcessInfo.processInfo.activeProcessorCount))
+        let score = ChillScore.compute(cpuAverage: cpu.total, memory: memory, disk: disk, power: power,
+                                       loadRatio: cpu.load1 / Double(max(ProcessInfo.processInfo.activeProcessorCount, 1)))
+        print("Chill score: \(score.score) (\(score.label))")
+        print(insights.isEmpty ? "No issues. All chill." : "Insights (sustained-load rules need the app running a while):")
+        for insight in insights {
+            print("  [\(insight.severity)] \(insight.title): \(insight.detail)")
+        }
+        exit(0)
+    }
+
+    /// `KeepItChill --snapshot <dir>` renders every tab offscreen with live data to PNGs, then exits.
+    /// Used to check the UI without opening the menu bar.
+    @MainActor
+    static func snapshot(to directory: String) async {
+        let store = AppStore.shared
+        store.start()
+        store.setVisible(true)
+        try? await Task.sleep(for: .seconds(14))   // let history, processes and nettop fill in
+        store.appSort = .cpu
+
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let suffix = appearance == .aqua ? "light" : "dark"
+            for tab in Tab.allCases {
+                store.tab = tab
+                let content: AnyView = switch tab {
+                case .overview: AnyView(OverviewView())
+                case .apps: AnyView(AppsView())
+                case .storage: AnyView(StorageView())
+                case .settings: AnyView(SettingsView())
+                }
+                // The whole popover (header + first screen), then the full scrolling content.
+                render(RootView().environment(store), width: DS.width, height: DS.height, appearance: appearance,
+                       to: "\(directory)/\(tab.rawValue)-\(suffix).png")
+                render(content.padding(14).frame(width: DS.width).fixedSize(horizontal: false, vertical: true).environment(store), width: DS.width, height: nil, appearance: appearance,
+                       to: "\(directory)/\(tab.rawValue)-full-\(suffix).png")
+            }
+        }
+        exit(0)
+    }
+
+    @MainActor
+    private static func render<V: View>(_ view: V, width: CGFloat, height: CGFloat?, appearance: NSAppearance.Name, to path: String) {
+        let host = NSHostingView(rootView: view.background(DS.bg))
+        host.appearance = NSAppearance(named: appearance)
+        let fitting = height ?? host.fittingSize.height
+        host.frame = NSRect(x: 0, y: 0, width: width, height: max(fitting, 100))
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: appearance)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+}
+
