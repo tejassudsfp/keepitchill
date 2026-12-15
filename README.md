@@ -97,6 +97,14 @@ Activity Monitor tells you everything and explains nothing. Keep It Chill turns 
 2. Open it and drag **Keep It Chill** to Applications.
 3. Launch it. The icon appears in the menu bar.
 
+Or install it with [Homebrew](https://brew.sh):
+
+```bash
+brew tap tejassudsfp/tap
+brew trust tejassudsfp/tap     # Homebrew 7 and later ask you to trust third-party taps
+brew install --cask keepitchill
+```
+
 Requires macOS 14 or later, on Apple silicon or Intel. The app is signed with a Developer ID and notarized by Apple. To start it automatically, turn on **Open at login** in Settings.
 
 ## Details on tap
