@@ -17,12 +17,27 @@ A native macOS menu bar app that monitors your Mac's health, explains problems i
 
 Screenshots use sample data.
 
-## Requirements
-
-- macOS 14 or later
-- Xcode Command Line Tools (`xcode-select --install`)
-
 ## Installation
+
+Requires macOS 14 or later, on Apple silicon or Intel.
+
+1. Download `KeepItChill-<version>.dmg` from the [latest release](https://github.com/tejassudsfp/keepitchill/releases/latest).
+2. Open it and drag **Keep It Chill** to Applications.
+3. Launch it. The icon appears in the menu bar.
+
+The app is signed with a Developer ID and notarized by Apple. To start it automatically, enable **Open at login** in Settings.
+
+To run a one-off health check from the terminal:
+
+```bash
+"/Applications/Keep It Chill.app/Contents/MacOS/KeepItChill" --report
+```
+
+Add `--scan` to include a storage scan.
+
+### Building from source
+
+Requires the Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
 git clone https://github.com/tejassudsfp/keepitchill.git
@@ -30,15 +45,7 @@ cd keepitchill
 ./scripts/build.sh --install
 ```
 
-This builds the app, signs it locally, installs it to `~/Applications` and launches it. To start it automatically, enable **Open at login** in Settings.
-
-To run a one-off health check from the terminal:
-
-```bash
-~/Applications/KeepItChill.app/Contents/MacOS/KeepItChill --report
-```
-
-Add `--scan` to include a storage scan.
+This builds the app, signs it locally and installs it to `~/Applications/KeepItChill.app`.
 
 ## Health score
 
@@ -87,6 +94,7 @@ swift build                                  # debug build
 .build/debug/KeepItChill --report            # print a health report
 .build/debug/KeepItChill --snapshot DIR      # render every screen with live data
 .build/debug/KeepItChill --demo-shots DIR    # render the README images from sample data
+./scripts/release.sh                         # build a signed, notarized DMG (needs a Developer ID)
 ```
 
 Project layout:

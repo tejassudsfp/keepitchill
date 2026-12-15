@@ -1,12 +1,15 @@
 #!/bin/bash
 # Builds Keep It Chill.app into ./build. Pass --install to copy it to ~/Applications and launch it.
+# Set UNIVERSAL=1 to build for both Apple silicon and Intel (used by scripts/release.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP="build/KeepItChill.app"
-echo "▸ Compiling (release)…"
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/KeepItChill"
+ARCH_FLAGS=()
+[[ "${UNIVERSAL:-}" == 1 ]] && ARCH_FLAGS=(--arch arm64 --arch x86_64)
+echo "▸ Compiling (release${ARCH_FLAGS:+, universal})…"
+swift build -c release "${ARCH_FLAGS[@]}"
+BIN="$(swift build -c release "${ARCH_FLAGS[@]}" --show-bin-path)/KeepItChill"
 
 if [[ ! -f build/AppIcon.icns ]]; then
   echo "▸ Rendering icon…"
