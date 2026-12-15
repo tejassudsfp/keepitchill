@@ -81,7 +81,6 @@ private struct HeroArt: View {
                            startPoint: .bottomLeading, endPoint: .topTrailing)
             glow(hex(0x5CD3FF), opacity: 0.42, radius: 420).offset(x: 1020, y: -300)
             glow(hex(0x8B6CFF), opacity: 0.34, radius: 420).offset(x: -260, y: 420)
-            Snowflakes()
 
             VStack(alignment: .leading, spacing: 22) {
                 BrandMark(size: 76)
@@ -89,24 +88,13 @@ private struct HeroArt: View {
                     Text("Keep It Chill")
                         .font(.system(size: 72, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white)
-                    Text("A vibe check for your Mac,\nright in the menu bar.")
+                    Text("System monitor and disk cleanup\nfor the macOS menu bar.")
                         .font(.system(size: 30, weight: .medium, design: .rounded))
                         .foregroundStyle(.white.opacity(0.8))
                         .lineSpacing(4)
                 }
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        HeroChip(emoji: "🌡️", text: "Live vitals")
-                        HeroChip(emoji: "🩺", text: "Plain-English fixes")
-                    }
-                    HStack(spacing: 10) {
-                        HeroChip(emoji: "🧹", text: "Storage cleanup")
-                        HeroChip(emoji: "🪶", text: "Featherweight")
-                    }
-                }
-                .padding(.top, 6)
             }
-            .offset(x: 92, y: 190)
+            .offset(x: 92, y: 250)
 
             screenshot(back).offset(x: 1150, y: 118)
             screenshot(front).offset(x: 708, y: 52)
@@ -165,44 +153,6 @@ private struct MenuBarStrip: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(height: 34)
         .background(Color.black.opacity(0.22))
-    }
-}
-
-private struct HeroChip: View {
-    let emoji: String
-    let text: String
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Text(emoji).font(.system(size: 17))
-            Text(text).font(.system(size: 17, weight: .semibold, design: .rounded))
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 15)
-        .padding(.vertical, 9)
-        .background(Color.white.opacity(0.13), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18)))
-    }
-}
-
-/// A light dusting of snowflakes, placed deterministically so the banner is identical on every render.
-private struct Snowflakes: View {
-    private static let flakes: [(CGFloat, CGFloat, CGFloat, Double)] = [
-        (70, 120, 18, 0.18), (330, 90, 12, 0.14), (520, 170, 22, 0.12), (760, 110, 14, 0.2),
-        (1500, 300, 20, 0.16), (1420, 760, 26, 0.12), (980, 800, 16, 0.14), (640, 720, 12, 0.18),
-        (180, 780, 22, 0.12), (1210, 70, 12, 0.18), (880, 470, 10, 0.12), (420, 600, 14, 0.1),
-    ]
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(Self.flakes.indices, id: \.self) { index in
-                let flake = Self.flakes[index]
-                Image(systemName: "snowflake")
-                    .font(.system(size: flake.2, weight: .light))
-                    .foregroundStyle(.white.opacity(flake.3))
-                    .offset(x: flake.0, y: flake.1)
-            }
-        }
     }
 }
 
