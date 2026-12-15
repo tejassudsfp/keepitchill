@@ -5,16 +5,40 @@ struct OverviewView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let update = store.availableUpdate { UpdateBanner(update: update) }
             StatusCard()
             MetricsGrid()
             AttentionCard()
             TopProcessesCard()
+            TodayCard()
             PowerCard()
             Text("\(store.machine.osVersion) · refreshes every \(Int(store.settings.refreshInterval)) s")
                 .font(.dsCaption)
                 .foregroundStyle(DS.text3)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 2)
+        }
+    }
+}
+
+// MARK: - Update
+
+private struct UpdateBanner: View {
+    let update: AvailableUpdate
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        Surface(padding: 10, glow: DS.accent) {
+            HStack(spacing: 10) {
+                IconTile(symbol: "arrow.down.circle", size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Version \(update.version) is available").font(.dsHeadline).foregroundStyle(DS.text)
+                    Text("You have \(UpdateChecker.currentVersion)").font(.dsCaption).foregroundStyle(DS.text3)
+                }
+                Spacer()
+                Button("Download") { NSWorkspace.shared.open(update.url) }.buttonStyle(.ds(.primary))
+                IconButton(symbol: "xmark", help: "Hide") { store.availableUpdate = nil }
+            }
         }
     }
 }

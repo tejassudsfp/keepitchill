@@ -11,6 +11,8 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("IOKit"),
                 .linkedFramework("ServiceManagement"),
+                // Apple Intelligence (macOS 26+). Weak, so the app still launches on macOS 14 and 15.
+                .unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "FoundationModels"]),
             ]
         ),
     ]

@@ -25,6 +25,29 @@ enum DemoShots {
             }
         }
 
+        // The new pages: history and Ask, framed the same way.
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let suffix = appearance == .aqua ? "light" : "dark"
+            for (name, detail) in [("history", Detail.history), ("ask", .ask), ("awake", .power)] {
+                store.tab = .overview
+                store.path = [detail]
+                let rawPath = "\(raw)/\(name)-\(suffix).png"
+                render(RootView().environment(store).background(DS.bg), size: CGSize(width: DS.width, height: DS.height),
+                       appearance: appearance, to: rawPath)
+                if let image = NSImage(contentsOfFile: rawPath) {
+                    render(Framed(image: image, dark: appearance == .darkAqua), size: CGSize(width: DS.width + 72, height: DS.height + 72),
+                           appearance: appearance, to: "\(directory)/\(name)-\(suffix).png")
+                }
+                // Full-length pages, for checking the layout (not used in the README).
+                render(DetailView(detail: detail).padding(14).frame(width: DS.width).fixedSize(horizontal: false, vertical: true)
+                        .environment(store).frame(maxHeight: .infinity, alignment: .top).background(DS.bg),
+                       size: CGSize(width: DS.width, height: 2400), appearance: appearance, to: "\(raw)/\(name)-full-\(suffix).png")
+            }
+            store.path = []
+            render(OverviewView().padding(14).frame(width: DS.width).environment(store).frame(maxHeight: .infinity, alignment: .top).background(DS.bg),
+                   size: CGSize(width: DS.width, height: 1300), appearance: appearance, to: "\(raw)/overview-full-\(suffix).png")
+        }
+
         if let left = NSImage(contentsOfFile: "\(raw)/apps-light.png"),
            let center = NSImage(contentsOfFile: "\(raw)/overview-dark.png"),
            let right = NSImage(contentsOfFile: "\(raw)/storage-light.png") {
@@ -194,6 +217,29 @@ enum DemoData {
             app("Preview", "/System/Applications/Preview.app", cpu: 0.6, memory: 0.12, processes: 1, watts: 0.02),
             app("Calendar", "/System/Applications/Calendar.app", cpu: 0.4, memory: 0.11, processes: 1, watts: 0.02),
         ]
+        if let node = store.apps.firstIndex(where: { $0.name == "node" }) {
+            store.apps[node].launchedBy = "Terminal"
+            store.apps[node].launchedByName = "Terminal"
+        }
+        store.awake = [
+            AwakeReason(pid: 4242, processName: "caffeinate", reason: "Started with the caffeinate command",
+                        preventsSystemSleep: true, since: Date().addingTimeInterval(-(9 * 3600 + 12 * 60))),
+            AwakeReason(pid: 4243, processName: "Music", reason: "Playing audio",
+                        preventsSystemSleep: true, since: Date().addingTimeInterval(-25 * 60)),
+        ]
+        store.history = demoHistory()
+        store.aiStatus = .available
+        store.summaries[HistoryRange.day.rawValue] = AIText(
+            text: "A calm day, averaging 91. The one rough patch was about three hours ago, when node kept every core busy for 45 minutes during a build.",
+            done: true)
+        store.conversation = [ChatTurn(
+            question: "Why is my Mac slow right now?",
+            links: [InsightButton(label: "Apps by CPU", action: .showApps(.cpu))],
+            answer: "It's busy rather than struggling, with a score of 72.\n- node is the main load at 132% CPU. Terminal started it.\n- Safari is next at 86%.\n- Memory and heat are fine.",
+            done: true)]
+        store.processes = [ProcessUsage(pid: 4242, ppid: 1, name: "caffeinate", path: "/usr/bin/caffeinate", appID: "proc:caffeinate",
+                                        cpu: 0, memory: 1_200_000, startedAt: Date().addingTimeInterval(-(9 * 3600 + 12 * 60)),
+                                        responsiblePID: nil, isOwn: true)]
         store.appNetwork = ["Safari": NetRate(down: 1_900_000, up: 120_000), "Music": NetRate(down: 320_000, up: 8_000),
                             "Mail": NetRate(down: 60_000, up: 12_000)]
         store.networkMeasured = true
@@ -253,6 +299,40 @@ enum DemoData {
                 reclaim("downloads", "Old downloads", "Files in Downloads you haven't opened in over 3 months.", "arrow.down.circle", 2.7, action: .reveal, safe: false),
                 reclaim("npm", "npm cache", "Packages npm downloads again when needed.", "shippingbox.circle", 1.4, safe: true),
             ])
+    }
+
+    /// A made-up day: quiet, asleep overnight, and one rough patch while node builds.
+    private static func demoHistory() -> [MinuteRecord] {
+        let now = Int(Date().timeIntervalSince1970) / 60 * 60
+        var records: [MinuteRecord] = []
+        for minutesAgo in stride(from: 24 * 60, to: 0, by: -1) {
+            if (10 * 60)...(17 * 60) ~= minutesAgo { continue }          // asleep overnight
+            let x = Double(minutesAgo)
+            let building = (140...185).contains(minutesAgo)
+            let photos = (600...640).contains(minutesAgo)
+            var cpu = 0.2 + 0.1 * sin(x / 47) + 0.05 * sin(x / 7.3) + (photos ? 0.12 : 0)
+            var load = cpu * 12
+            var score = 95 - Int(max(0, cpu - 0.3) / 0.6 * 30) - Int(max(0, sin(x / 90)) * 6)
+            var memory = 0.56 + 0.05 * sin(x / 200)
+            if building {
+                cpu = 0.86 + 0.05 * sin(x)
+                load = 58 + 6 * sin(x / 4)
+                score = 37 + Int(4 * sin(x / 3))
+                memory = 0.74
+            }
+            var apps = [
+                AppMinute(id: "Safari", n: "Safari", c: 38 + 22 * sin(x / 13), m: 3300, g: 0.04),
+                AppMinute(id: "WindowServer", n: "WindowServer", c: 14 + 4 * sin(x / 5), m: 90, g: 0.09),
+                AppMinute(id: "Music", n: "Music", c: 6, m: 420, g: nil),
+            ]
+            apps.append(AppMinute(id: "node", n: "node", c: building ? 980 : 35 + 25 * sin(x / 21), m: building ? 3900 : 1800, g: nil))
+            if photos { apps.append(AppMinute(id: "Photos", n: "Photos", c: 160, m: 1200, g: 0.22)) }
+            records.append(MinuteRecord(t: now - minutesAgo * 60, score: score, cpu: cpu, load: load, mem: memory, pres: 1,
+                                        swap: 0, gpu: 0.12 + 0.06 * sin(x / 31) + (photos ? 0.2 : 0),
+                                        dr: 2_000_000, dw: 600_000, nd: 800_000, nu: 120_000,
+                                        heat: building ? 2 : 0, batt: 82, ac: false, apps: apps))
+        }
+        return records
     }
 
     private static func series(_ f: (Double) -> Double) -> [Double] {

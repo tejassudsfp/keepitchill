@@ -142,6 +142,9 @@ private struct AppRow: View {
                         Text("×\(app.processCount)").font(.dsCaption).foregroundStyle(DS.text3)
                     }
                     if app.isSystem { Pill(text: "SYSTEM", color: DS.text3) }
+                    if let by = app.launchedByName {
+                        Text("from \(by)").font(.dsCaption).foregroundStyle(DS.text3).lineLimit(1)
+                    }
                 }
                 Meter(fraction, color: status.dataColor())
             }

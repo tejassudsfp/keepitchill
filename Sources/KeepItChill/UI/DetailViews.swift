@@ -62,6 +62,8 @@ struct DetailBar: View {
         case .disk: "Disk"
         case .network: "Network"
         case .power: store.power.hasBattery ? "Battery" : "Power"
+        case .history: "History"
+        case .ask: "Ask your Mac"
         case .app(let id): store.apps.first { $0.id == id }?.name ?? Self.name(fromID: id)
         }
     }
@@ -74,6 +76,8 @@ struct DetailBar: View {
         case .disk: store.disk.volumeName
         case .network: "Live traffic and the apps behind it"
         case .power: "Heat: \(store.power.thermal.plainLabel)"
+        case .history: "How your Mac has been doing"
+        case .ask: "Answered on this Mac by Apple Intelligence"
         case .app(let id):
             if let app = store.apps.first(where: { $0.id == id }) { Fmt.path(app.appPath ?? app.executablePath) } else { "Not running" }
         }
@@ -105,6 +109,8 @@ struct DetailView: View {
         case .disk: DiskDetail()
         case .network: NetworkDetail()
         case .power: PowerDetail()
+        case .history: HistoryDetail()
+        case .ask: AskDetail()
         case .app(let id): AppDetail(id: id)
         }
     }
@@ -112,7 +118,7 @@ struct DetailView: View {
 
 // MARK: - Building blocks
 
-private struct DetailCard<Content: View>: View {
+struct DetailCard<Content: View>: View {
     let title: String
     var note: String?
     @ViewBuilder let content: () -> Content
@@ -133,14 +139,14 @@ private struct DetailCard<Content: View>: View {
     }
 }
 
-private struct ChartSeries {
+struct ChartSeries {
     let values: [Double]
     let color: Color
     var filled = true
 }
 
 /// A larger trend line with light gridlines, a scale label and a "now" marker.
-private struct Chart: View {
+struct Chart: View {
     let series: [ChartSeries]
     let top: Double
     var scale: String?
@@ -175,7 +181,7 @@ private struct Chart: View {
     }
 }
 
-private struct StatBlock: View {
+struct StatBlock: View {
     let label: String
     let value: String
     var unit: String?
@@ -204,7 +210,7 @@ private struct StatBlock: View {
     }
 }
 
-private struct InfoItem: Identifiable {
+struct InfoItem: Identifiable {
     let label: String
     let value: String
     var note: String?
@@ -212,7 +218,7 @@ private struct InfoItem: Identifiable {
     var id: String { label }
 }
 
-private struct InfoList: View {
+struct InfoList: View {
     let items: [InfoItem]
 
     var body: some View {
@@ -225,7 +231,7 @@ private struct InfoList: View {
     }
 }
 
-private struct InfoRow: View {
+struct InfoRow: View {
     let item: InfoItem
 
     var body: some View {
@@ -250,7 +256,7 @@ private struct InfoRow: View {
     }
 }
 
-private struct Explainer: View {
+struct Explainer: View {
     let text: String
 
     var body: some View {
@@ -261,7 +267,7 @@ private struct Explainer: View {
     }
 }
 
-private struct SwatchRow: View {
+struct SwatchRow: View {
     let color: Color
     let label: String
     let value: String
@@ -282,7 +288,7 @@ private struct SwatchRow: View {
 }
 
 /// A ranked list of apps; each row opens that app's page.
-private struct TopAppsCard: View {
+struct TopAppsCard: View {
     let title: String
     let apps: [AppUsage]
     let measure: (AppUsage) -> Double
@@ -342,7 +348,7 @@ private struct TopAppsCard: View {
     }
 }
 
-private struct AppLinkRow: View {
+struct AppLinkRow: View {
     let app: AppUsage
     let fraction: Double
     let primary: String
@@ -859,6 +865,8 @@ private struct PowerDetail: View {
                 }
             }
 
+            AwakeCard()
+
             DetailCard(title: "Details") {
                 InfoList(items: items(p))
             }
@@ -958,6 +966,7 @@ private struct AppDetailContent: View {
                                 if app.isSystem { Pill(text: "SYSTEM", color: DS.text3) }
                             }
                             Text(processCountText).font(.dsCaption).foregroundStyle(DS.text2)
+                            AppOrigin(app: app)
                         }
                     }
                     if let about = ProcessGlossary.explain(app.name) {
@@ -966,6 +975,8 @@ private struct AppDetailContent: View {
                     actions
                 }
             }
+
+            ExplainCard(app: app)
 
             Surface {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 14) {
@@ -998,7 +1009,7 @@ private struct AppDetailContent: View {
                     .padding(.bottom, 4)
                     ForEach(Array(processes.prefix(12).enumerated()), id: \.element.id) { index, process in
                         if index > 0 { Hairline(inset: 14) }
-                        ProcessLine(process: process)
+                        ProcessLine(process: process, launcher: launcherName(process))
                     }
                     if processes.count > 12 {
                         Text("and \(processes.count - 12) more")
@@ -1010,7 +1021,20 @@ private struct AppDetailContent: View {
                 }
                 .padding(.bottom, 8)
             }
+
+            LaunchedCard(app: app)
+            if store.isDocker(app) { ContainersCard() }
+            PortsCard(app: app)
+            AppHistoryCard(app: app)
         }
+    }
+
+    /// For a standalone process, the app that started it when that's a different app.
+    private func launcherName(_ process: ProcessUsage) -> String? {
+        guard let responsible = process.responsiblePID, responsible != process.pid,
+              let owner = store.pidToApp[responsible], owner != app.id,
+              let launcher = store.apps.first(where: { $0.id == owner }), launcher.appPath != nil else { return nil }
+        return launcher.name
     }
 
     @ViewBuilder private var actions: some View {
@@ -1054,12 +1078,42 @@ private struct AppDetailContent: View {
 
 private struct ProcessLine: View {
     let process: ProcessUsage
+    var launcher: String?
+    private let expanded = State(initialValue: false)
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { expanded.wrappedValue.toggle() }
+            } label: {
+                row.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show command line")
+            if expanded.wrappedValue {
+                CommandLineText(pid: process.pid)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+
+    private var caption: String {
+        var parts = ["PID \(String(process.pid))", "up \(Fmt.duration(Date().timeIntervalSince(process.startedAt)))"]
+        if let launcher { parts.append("from \(launcher)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var row: some View {
         HStack(spacing: 8) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(DS.text3)
+                .rotationEffect(.degrees(expanded.wrappedValue ? 90 : 0))
+                .frame(width: 8)
             VStack(alignment: .leading, spacing: 1) {
                 Text(process.name).font(.dsBodyMedium).foregroundStyle(DS.text).lineLimit(1).truncationMode(.middle)
-                Text("PID \(String(process.pid))").font(.dsCaption).foregroundStyle(DS.text3)
+                Text(caption).font(.dsCaption).foregroundStyle(DS.text3).lineLimit(1)
             }
             Spacer(minLength: 8)
             Text(Fmt.cpu(process.cpu))
@@ -1073,8 +1127,6 @@ private struct ProcessLine: View {
                 .monospacedDigit()
                 .frame(width: 64, alignment: .trailing)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
     }
 }
 

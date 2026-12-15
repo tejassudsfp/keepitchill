@@ -41,7 +41,29 @@ enum Diagnostics {
         let topEnergy: [String] = apps.filter(\.hasEnergy).sorted { $0.energyW > $1.energyW }.prefix(5).map { "\($0.name) \(Fmt.watts($0.energyW))" }
         print("Top CPU:    \(topCPU.joined(separator: ", "))")
         print("Top memory: \(topMemory.joined(separator: ", "))")
-        print("Top energy: \(topEnergy.joined(separator: ", "))\n")
+        print("Top energy: \(topEnergy.joined(separator: ", "))")
+        let launched = apps.filter { $0.launchedByName != nil }.sorted { $0.cpu > $1.cpu }.prefix(8)
+            .map { "\($0.name) ← \($0.launchedByName ?? "") \(Fmt.cpu($0.cpu))" }
+        print("Started from apps: \(launched.joined(separator: ", "))")
+        let pidName = Dictionary(uniqueKeysWithValues: apps.flatMap { app in app.pids.map { ($0, app.name) } })
+        let awake = AwakeSampler.sample().map { reason -> String in
+            let owner = reason.responsiblePID.flatMap { pidName[$0] }.map { " (from \($0))" } ?? ""
+            let age = reason.since.map { ", \(Fmt.duration(Date().timeIntervalSince($0)))" } ?? ""
+            return "\(reason.processName)\(owner)\(age)\(reason.preventsDisplaySleep ? ", display" : "")"
+        }
+        print("Keeping awake: \(awake.isEmpty ? "nothing" : awake.joined(separator: "; "))")
+        let ports = ListeningPorts.sample().flatMap { pid, ports in ports.map { "\(pidName[pid] ?? "pid \(pid)"):\($0.port)\($0.isLocalOnly ? "" : "*")" } }.sorted()
+        print("Listening: \(ports.joined(separator: ", "))")
+        let docker = DockerSampler()
+        _ = docker.sample()
+        Thread.sleep(forTimeInterval: 1)
+        if let snapshot = docker.sample() {
+            let containers = snapshot.containers.map { "\($0.name) \(Fmt.cpu($0.cpu)) \(Fmt.memory($0.memory))" }
+            print("Docker (\(snapshot.engine)): \(containers.isEmpty ? "no containers" : containers.joined(separator: ", "))")
+        } else {
+            print("Docker: not running")
+        }
+        print("Apple Intelligence: \(Assistant.status)\n")
 
         var report: StorageReport?
         if args.contains("--scan") {
@@ -81,11 +103,33 @@ enum Diagnostics {
     @MainActor
     static func snapshot(to directory: String) async {
         let store = AppStore.shared
+        store.isSnapshot = true
         store.start()
         store.setVisible(true)
         try? await Task.sleep(for: .seconds(14))   // let history, processes and nettop fill in
         store.appSort = .cpu
         store.frozen = true   // offscreen windows come and go; don't let that count as the popover closing
+
+        // What Apple Intelligence is given, and what it says, for checking answers against the data.
+        try? store.brief().write(toFile: "\(directory)/brief.txt", atomically: true, encoding: .utf8)
+        if store.aiReady {
+            var log = ""
+            let questions = CommandLine.arguments.contains("--ask-all") ? AskDetail.suggestions : [AskDetail.suggestions[0]]
+            for question in questions {
+                let start = Date()
+                store.ask(question)
+                while store.isAnswering { try? await Task.sleep(for: .milliseconds(200)) }
+                log += "Q: \(question)\n\(store.conversation.last?.answer ?? "")\n(\(String(format: "%.1f", Date().timeIntervalSince(start))) s)\n\n"
+            }
+            for app in store.apps.sorted(by: { $0.cpu > $1.cpu }).prefix(2) {
+                let start = Date()
+                store.explain(app)
+                while store.explanations[app.id]?.done != true { try? await Task.sleep(for: .milliseconds(200)) }
+                log += "Explain \(app.name):\n\(store.explanations[app.id]?.text ?? "")\n(\(String(format: "%.1f", Date().timeIntervalSince(start))) s)\n\n"
+                log += "Facts:\n\(store.appFacts(app))\n\n"
+            }
+            try? log.write(toFile: "\(directory)/ai.txt", atomically: true, encoding: .utf8)
+        }
 
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let suffix = appearance == .aqua ? "light" : "dark"
@@ -107,8 +151,12 @@ enum Diagnostics {
             // Every drill-down page, plus the page for the busiest app.
             store.tab = .overview
             var details: [(String, Detail)] = [("score", .score), ("cpu", .cpu), ("memory", .memory),
-                                               ("disk", .disk), ("network", .network), ("power", .power)]
+                                               ("disk", .disk), ("network", .network), ("power", .power),
+                                               ("history", .history), ("ask", .ask)]
             if let busiest = store.apps.max(by: { $0.cpu < $1.cpu }) { details.append(("app", .app(busiest.id))) }
+            if let launcher = store.apps.first(where: { app in store.apps.contains { $0.launchedBy == app.id } }) {
+                details.append(("launcher", .app(launcher.id)))
+            }
             for (name, detail) in details {
                 store.path = [detail]
                 render(RootView().environment(store), width: DS.width, height: DS.height, appearance: appearance,

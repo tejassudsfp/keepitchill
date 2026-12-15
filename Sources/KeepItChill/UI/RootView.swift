@@ -98,6 +98,13 @@ private struct HeaderView: View {
             }
             Spacer()
             Pill(text: store.chill.label, color: status.color, dot: true)
+            if store.settings.aiEnabled, store.aiStatus != .unsupported {
+                IconButton(symbol: "apple.intelligence", help: "Ask your Mac") {
+                    withAnimation(Nav.animation) {
+                        if store.detail != .ask { store.tab = .overview; store.open(.ask) }
+                    }
+                }
+            }
             IconButton(symbol: "power", help: "Quit Keep It Chill") { NSApp.terminate(nil) }
         }
     }

@@ -47,6 +47,62 @@ struct SettingsView: View {
                 }
             }
 
+            SettingsGroup(title: "Apple Intelligence") {
+                SettingRow(symbol: "apple.intelligence", title: "Ask and explain") {
+                    Toggle("", isOn: $settings.aiEnabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(DS.accent)
+                        .labelsHidden()
+                        .disabled(store.aiStatus == .unsupported)
+                }
+                SettingNote(text: store.aiStatus == .available
+                    ? "Answer questions about your Mac, explain apps and summarise your day. Runs on this Mac only; nothing you ask is sent anywhere."
+                    : store.aiStatus.message)
+            }
+
+            SettingsGroup(title: "History") {
+                SettingRow(symbol: "clock.arrow.circlepath", title: "Keep a week of history") {
+                    Toggle("", isOn: $settings.recordHistory)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(DS.accent)
+                        .labelsHidden()
+                }
+                Hairline(inset: 52)
+                SettingRow(symbol: "internaldrive", title: "Saved on this Mac") {
+                    HStack(spacing: 8) {
+                        Text(Fmt.bytes(store.historyStore.size())).font(.dsCaption).foregroundStyle(DS.text3).monospacedDigit()
+                        Button("Clear") { store.clearHistory() }.buttonStyle(.ds(.secondary))
+                    }
+                }
+                SettingNote(text: "A summary every minute: usage, the score and the busiest apps. Older than \(HistoryStore.keepDays) days is deleted.")
+            }
+
+            SettingsGroup(title: "Updates") {
+                SettingRow(symbol: "arrow.down.circle", title: "Check for updates daily") {
+                    Toggle("", isOn: Binding(get: { settings.checkForUpdates }, set: {
+                        settings.checkForUpdates = $0
+                        if $0 { store.checkForUpdates(manual: false) }
+                    }))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(DS.accent)
+                        .labelsHidden()
+                }
+                Hairline(inset: 52)
+                SettingRow(symbol: "arrow.triangle.2.circlepath", title: store.availableUpdate.map { "Version \($0.version) is available" } ?? "Latest version") {
+                    if let update = store.availableUpdate {
+                        Button("Download") { NSWorkspace.shared.open(update.url) }.buttonStyle(.ds(.primary))
+                    } else {
+                        Button(store.isCheckingForUpdates ? "Checking…" : "Check now") { store.checkForUpdates(manual: true) }
+                            .buttonStyle(.ds(.secondary))
+                            .disabled(store.isCheckingForUpdates)
+                    }
+                }
+                SettingNote(text: "Asks GitHub for the newest release. Off unless you turn it on; nothing about you or your Mac is sent.")
+            }
+
             SettingsGroup(title: "General") {
                 SettingRow(symbol: "bell", title: "Notify me about problems") {
                     Toggle("", isOn: Binding(get: { settings.notificationsEnabled }, set: { store.setNotifications($0) }))
@@ -107,6 +163,21 @@ private struct SettingsGroup<Content: View>: View {
                 VStack(spacing: 0) { content() }
             }
         }
+    }
+}
+
+private struct SettingNote: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.dsCaption)
+            .foregroundStyle(DS.text3)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 52)
+            .padding(.trailing, 14)
+            .padding(.bottom, 10)
     }
 }
 

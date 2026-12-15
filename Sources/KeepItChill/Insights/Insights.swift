@@ -23,6 +23,7 @@ enum InsightAction: Hashable {
     case showApps(AppSort)
     case scanStorage
     case openURL(String)
+    case openDetail(Detail)
 }
 
 struct InsightButton: Hashable {
@@ -197,6 +198,8 @@ struct InsightContext {
     let bootTime: Date?
     var load: Double = 0
     var cores = 1
+    /// Things keeping the Mac awake, with a readable name ("caffeinate, from Warp").
+    var awake: [(reason: AwakeReason, name: String)] = []
 }
 
 /// Turns raw numbers into a short list of things worth your attention. Rules use sustained
@@ -252,6 +255,22 @@ final class InsightEngine {
                 detail: sentence("About \(Int(c.load.rounded())) tasks are queuing for \(c.cores) cores, so the pointer, typing and scrolling can stutter.",
                                  named.isEmpty ? nil : "Biggest: \(named)."),
                 buttons: buttons))
+        }
+
+        // 0b. Something has kept the Mac from sleeping for a long time (leftover caffeinate, a stuck app…).
+        let stuckAwake = c.awake.filter {
+            !$0.reason.isExpected && $0.reason.preventsSystemSleep && c.now.timeIntervalSince($0.reason.since ?? c.now) >= 3600
+        }
+        if let oldest = stuckAwake.first {
+            let onBattery = c.power.hasBattery && !c.power.onAC
+            let age = Fmt.duration(c.now.timeIntervalSince(oldest.reason.since ?? c.now))
+            out.append(Insight(
+                id: "awake", severity: onBattery ? .warning : .info, symbol: "moon.zzz",
+                title: stuckAwake.count == 1 ? "\(oldest.name) is keeping your Mac awake"
+                                             : "\(stuckAwake.count) things are keeping your Mac awake",
+                detail: sentence("The oldest, \(oldest.name), has stopped your Mac from sleeping for \(age).",
+                                 onBattery ? "That drains the battery when you're away." : "Your Mac won't sleep on its own while it runs."),
+                buttons: [InsightButton(label: "See what", action: .openDetail(.power))]))
         }
 
         // 1. Apps pinning the CPU for a sustained period.

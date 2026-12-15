@@ -18,8 +18,25 @@ enum Tab: String, CaseIterable, Identifiable, Hashable {
 
 /// A drill-down page, opened by tapping a tile or a row.
 enum Detail: Hashable {
-    case score, cpu, memory, disk, network, power
+    case score, cpu, memory, disk, network, power, history, ask
     case app(String)
+}
+
+struct ChatTurn: Identifiable {
+    let id = UUID()
+    let question: String
+    var links: [InsightButton] = []
+    var answer = ""
+    var done = false
+    var failed = false
+}
+
+/// Text written by Apple Intelligence, streamed in as it's generated.
+struct AIText {
+    var text = ""
+    var done = false
+    var failed = false
+    var at = Date()
 }
 
 enum AppSort: String, CaseIterable, Identifiable, Hashable {
@@ -80,6 +97,10 @@ final class Settings {
     var notificationsEnabled: Bool { didSet { defaults.set(notificationsEnabled, forKey: "notifications") } }
     var autoScan: AutoScan { didSet { defaults.set(autoScan.rawValue, forKey: "autoScan") } }
     var bigFileThresholdMB: Int { didSet { defaults.set(bigFileThresholdMB, forKey: "bigFileThresholdMB") } }
+    var aiEnabled: Bool { didSet { defaults.set(aiEnabled, forKey: "aiEnabled") } }
+    var checkForUpdates: Bool { didSet { defaults.set(checkForUpdates, forKey: "checkForUpdates") } }
+    var recordHistory: Bool { didSet { defaults.set(recordHistory, forKey: "recordHistory") } }
+    var lastUpdateCheck: Date? { didSet { defaults.set(lastUpdateCheck, forKey: "lastUpdateCheck") } }
 
     init() {
         menuBarMode = MenuBarMode(rawValue: defaults.string(forKey: "menuBarMode") ?? "") ?? .cpu
@@ -89,6 +110,10 @@ final class Settings {
         autoScan = AutoScan(rawValue: defaults.string(forKey: "autoScan") ?? "") ?? .daily
         let threshold = defaults.integer(forKey: "bigFileThresholdMB")
         bigFileThresholdMB = threshold > 0 ? threshold : 250
+        aiEnabled = defaults.object(forKey: "aiEnabled") as? Bool ?? true
+        checkForUpdates = defaults.object(forKey: "checkForUpdates") as? Bool ?? false   // off unless you opt in
+        recordHistory = defaults.object(forKey: "recordHistory") as? Bool ?? true
+        lastUpdateCheck = defaults.object(forKey: "lastUpdateCheck") as? Date
     }
 }
 
@@ -132,6 +157,9 @@ final class AppStore {
     var appGPU: [String: Double] = [:]
     var gpuMeasured = false
     var networkMeasured = false
+    var awake: [AwakeReason] = []
+    var ports: [Int32: [ListeningPort]] = [:]
+    var docker: DockerSnapshot?
     var selfCPU = 0.0
     var selfMemory: UInt64 = 0
 
@@ -146,6 +174,22 @@ final class AppStore {
     var coreCount = max(ProcessInfo.processInfo.activeProcessorCount, 1)
     /// Set by demo mode: keeps sample data on screen instead of live sampling.
     @ObservationIgnored var frozen = false
+
+    // History: the last 24 hours in memory; the week is read from disk when you ask for it.
+    var history: [MinuteRecord] = []
+    var weekRecords: [MinuteRecord]?
+    var historyRange: HistoryRange = .day
+
+    // Apple Intelligence
+    var aiStatus: AIStatus = Assistant.status
+    var conversation: [ChatTurn] = []
+    var isAnswering = false
+    var explanations: [String: AIText] = [:]
+    var summaries: [String: AIText] = [:]
+
+    // Updates (opt-in)
+    var availableUpdate: AvailableUpdate?
+    var isCheckingForUpdates = false
 
     var insights: [Insight] = []
     var chill = ChillScore()
@@ -176,9 +220,16 @@ final class AppStore {
     @ObservationIgnored private var netTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var scanner: StorageScanner?
-    @ObservationIgnored private var pidToApp: [Int32: String] = [:]
+    @ObservationIgnored private(set) var pidToApp: [Int32: String] = [:]
     @ObservationIgnored private var lastProcessSample = Date.distantPast
     @ObservationIgnored private var lastPowerSample = Date.distantPast
+    @ObservationIgnored private var lastDetailsSample = Date.distantPast
+    @ObservationIgnored private let dockerSampler = DockerSampler()
+    @ObservationIgnored private var dockerBusy = false
+    @ObservationIgnored let historyStore = HistoryStore()
+    /// Offscreen renders read history but never write it or check for updates.
+    @ObservationIgnored var isSnapshot = false
+    @ObservationIgnored private var accumulator: MinuteAccumulator?
     @ObservationIgnored private var lastAutoScanCheck = Date()
     @ObservationIgnored private var started = false
     @ObservationIgnored private var ticks = 0
@@ -192,6 +243,15 @@ final class AppStore {
         started = true
         notifier.setUp()
         if settings.notificationsEnabled { notifier.requestAuthorization() }
+        historyStore.prune()
+        historyStore.load(since: Date().addingTimeInterval(-86_400)) { records in
+            Task { @MainActor in
+                let store = AppStore.shared
+                let newest = records.last?.t ?? 0
+                store.history = records + store.history.filter { $0.t > newest }
+            }
+        }
+        maybeCheckForUpdates()
         restartLoop()
     }
 
@@ -214,17 +274,22 @@ final class AppStore {
         let now = Date()
         let wantProcesses = now.timeIntervalSince(lastProcessSample) >= (isVisible ? 1.5 : 10)
         let wantPower = now.timeIntervalSince(lastPowerSample) >= (isVisible ? 5 : 20)
+        let wantDetails = isVisible && now.timeIntervalSince(lastDetailsSample) >= 5
         if wantProcesses { lastProcessSample = now }
         if wantPower { lastPowerSample = now }
+        if wantDetails { lastDetailsSample = now }
 
         let result = await sampler.sample(includeProcesses: wantProcesses, includePower: wantPower,
-                                          includeGPUClients: isVisible)
+                                          includeGPUClients: isVisible, includeDetails: wantDetails)
         cpu = result.cpu
         memory = result.memory
         disk = result.disk
         network = result.network
         gpu = result.gpu
         if let power = result.power { self.power = power }
+        if let awake = result.awake { self.awake = awake }
+        if let ports = result.ports { self.ports = ports }
+        if wantDetails { refreshDocker() }
         if let processes = result.processes {
             apps = processes.apps
             self.processes = processes.processes
@@ -246,7 +311,55 @@ final class AppStore {
         Self.push(&gpuHistory, result.gpu ?? 0)
 
         refreshInsights()
+        record(now, processesSampled: result.processes != nil, gpuSampled: result.gpuClients != nil)
         maybeAutoScan(now)
+    }
+
+    // MARK: History
+
+    private func record(_ now: Date, processesSampled: Bool, gpuSampled: Bool) {
+        guard settings.recordHistory, !frozen, !isSnapshot else { return }
+        let minute = Int(now.timeIntervalSince1970) / 60 * 60
+        if let current = accumulator, current.minute != minute {
+            if let record = current.record() {
+                history.append(record)
+                let cutoff = Int(now.timeIntervalSince1970) - 86_400
+                if let first = history.first, first.t < cutoff { history.removeAll { $0.t < cutoff } }
+                historyStore.append(record)
+            }
+            accumulator = nil
+        }
+        if accumulator == nil { accumulator = MinuteAccumulator(minute: minute) }
+        accumulator?.add(score: chill.score, cpu: cpu, memory: memory, gpu: gpu, disk: disk, network: network, power: power)
+        if processesSampled { accumulator?.add(apps: apps) }
+        if gpuSampled {
+            let names = Dictionary(apps.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            accumulator?.add(gpu: appGPU, names: names)
+        }
+    }
+
+    func loadWeek() {
+        historyStore.load(since: Date().addingTimeInterval(-HistoryRange.week.seconds)) { records in
+            Task { @MainActor in AppStore.shared.weekRecords = records }
+        }
+    }
+
+    func historySummary(_ range: HistoryRange) -> HistorySummary {
+        let records = range == .day ? history : (weekRecords ?? history)
+        return HistorySummary.build(records, range: range, cores: coreCount)
+    }
+
+    func clearHistory() {
+        historyStore.clear()
+        history = []
+        weekRecords = nil
+        accumulator = nil
+        showToast("History cleared", symbol: "trash.fill")
+    }
+
+    /// Today's history for one app.
+    func appHistory(_ id: String) -> AppHog? {
+        historySummary(.day).hogs.first { $0.id == id } ?? historySummary(.day).memoryHogs.first { $0.id == id }
     }
 
     private static func push(_ values: inout [Double], _ value: Double, capacity: Int = 60) {
@@ -260,6 +373,7 @@ final class AppStore {
         if visible {
             restartLoop()          // refresh immediately on open
             startNetworkLoop()
+            aiStatus = Assistant.status
         } else {
             path = []              // reopen on the tab, not deep inside a page
         }
@@ -318,7 +432,7 @@ final class AppStore {
         insights = engine.evaluate(InsightContext(
             now: Date(), cpuHistory: cpuHistory, memory: memory, disk: disk, power: power,
             apps: apps, upHistory: upHistory, report: report, bootTime: bootTime,
-            load: cpu.load1, cores: coreCount))
+            load: cpu.load1, cores: coreCount, awake: awake.map { ($0, awakeName($0)) }))
         chillFactors = ChillScore.factors(cpuAverage: cpuHistory.suffix(10).average, memory: memory, disk: disk, power: power,
                                           loadRatio: cpu.load1 / Double(coreCount))
         chill = ChillScore.compute(cpuAverage: cpuHistory.suffix(10).average, memory: memory, disk: disk, power: power,
@@ -357,6 +471,7 @@ final class AppStore {
         case .showApps(let sort): appSort = sort; tab = .apps
         case .scanStorage: tab = .storage; startScan(manual: true)
         case .openURL(let string): if let url = URL(string: string) { NSWorkspace.shared.open(url) }
+        case .openDetail(let detail): tab = .overview; open(detail)
         }
     }
 
@@ -383,6 +498,196 @@ final class AppStore {
             for pid in app.ownPids { kill(pid, force ? SIGKILL : SIGTERM) }
         }
         showToast(force ? "Force quit \(app.name)" : "Asked \(app.name) to quit", symbol: "xmark.circle.fill")
+    }
+
+    // MARK: Awake, Docker
+
+    /// Docker answers in about a third of a second, so it's asked on its own queue rather than holding up the sampler.
+    private func refreshDocker() {
+        guard !dockerBusy else { return }
+        dockerBusy = true
+        let sampler = dockerSampler
+        DispatchQueue.global(qos: .utility).async {
+            let snapshot = sampler.sample()
+            Task { @MainActor in
+                let store = AppStore.shared
+                store.docker = snapshot
+                store.dockerBusy = false
+            }
+        }
+    }
+
+    /// "caffeinate, from Warp": the process, plus the app that started it when that's a different app.
+    func awakeName(_ reason: AwakeReason) -> String {
+        guard let responsible = reason.responsiblePID, responsible != reason.pid,
+              let owner = pidToApp[responsible], let app = apps.first(where: { $0.id == owner }),
+              app.appPath != nil, app.name != reason.processName else { return reason.processName }
+        return "\(reason.processName), from \(app.name)"
+    }
+
+    /// Only your own command-line tools (caffeinate and the like) can be stopped here. Apps are quit from their page,
+    /// and macOS's own processes are left alone.
+    func canStop(_ reason: AwakeReason) -> Bool {
+        guard !reason.isExpected, let process = processes.first(where: { $0.pid == reason.pid }), process.isOwn else { return false }
+        if reason.processName == "caffeinate" { return true }
+        return !ProcessSampler.isSystemPath(process.path) && !process.path.contains(".app/")
+    }
+
+    /// The app page to open for something keeping the Mac awake, when it belongs to a real app.
+    func awakeApp(_ reason: AwakeReason) -> String? {
+        guard let id = pidToApp[reason.pid], apps.first(where: { $0.id == id })?.appPath != nil else { return nil }
+        return id
+    }
+
+    func confirmStop(_ reasons: [AwakeReason]) {
+        let stoppable = reasons.filter(canStop)
+        guard let first = stoppable.first else { return }
+        let title = stoppable.count == 1 ? "Stop \(first.processName)?" : "Stop \(stoppable.count) processes?"
+        confirmation = Confirmation(
+            title: title,
+            message: "They're keeping your Mac awake. Stopping them lets it sleep normally again.",
+            confirmLabel: "Stop", destructive: false
+        ) { [weak self] in
+            guard let self else { return }
+            let stopped = stoppable.filter { kill($0.pid, SIGTERM) == 0 }
+            self.awake.removeAll { reason in stopped.contains { $0.pid == reason.pid } }
+            self.refreshInsights()
+            self.showToast(stopped.count == stoppable.count ? "Stopped \(stopped.count == 1 ? first.processName : "\(stopped.count) processes")"
+                                                            : "Couldn't stop some of them", symbol: "moon.zzz.fill")
+        }
+    }
+
+    func confirmStop(_ container: ContainerUsage) {
+        confirmation = Confirmation(
+            title: "Stop \(container.name)?",
+            message: "The container shuts down cleanly. Its data stays, and you can start it again from Docker.",
+            confirmLabel: "Stop", destructive: false
+        ) { [weak self] in
+            self?.showToast("Stopping \(container.name)…", symbol: "stop.circle")
+            DispatchQueue.global(qos: .userInitiated).async {
+                let stopped = DockerAPI.stop(container.id)
+                Task { @MainActor in
+                    let store = AppStore.shared
+                    if stopped {
+                        store.docker?.containers.removeAll { $0.id == container.id }
+                        store.showToast("Stopped \(container.name)", symbol: "stop.circle.fill")
+                    } else {
+                        store.showToast("Couldn't stop \(container.name)", symbol: "exclamationmark.triangle.fill")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Updates
+
+    func checkForUpdates(manual: Bool) {
+        guard !isCheckingForUpdates else { return }
+        isCheckingForUpdates = true
+        Task {
+            defer { isCheckingForUpdates = false }
+            do {
+                let update = try await UpdateChecker.check()
+                availableUpdate = update
+                settings.lastUpdateCheck = Date()
+                if manual {
+                    showToast(update.map { "Version \($0.version) is available" } ?? "You're up to date",
+                              symbol: update == nil ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                }
+            } catch {
+                if manual { showToast("Couldn't reach GitHub to check for updates", symbol: "exclamationmark.triangle.fill") }
+            }
+        }
+    }
+
+    private func maybeCheckForUpdates() {
+        guard settings.checkForUpdates, !frozen, !isSnapshot else { return }
+        if let last = settings.lastUpdateCheck, Date().timeIntervalSince(last) < 86_400 { return }
+        checkForUpdates(manual: false)
+    }
+
+    // MARK: Apple Intelligence
+
+    var aiReady: Bool { settings.aiEnabled && aiStatus == .available }
+
+    func ask(_ question: String) {
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !isAnswering, aiReady else { return }
+        // The small model tends to repeat earlier answers, so only pass the last one along for follow-ups.
+        let earlier = Self.isFollowUp(question)
+            ? conversation.suffix(1).filter { $0.done && !$0.failed }.map { "Q: \($0.question)\nA: \($0.answer)" }.joined()
+            : ""
+        if conversation.count >= 8 { conversation.removeFirst(conversation.count - 7) }
+        var turn = ChatTurn(question: question)
+        turn.links = links(for: question)
+        conversation.append(turn)
+        isAnswering = true
+        var prompt = "Facts:\n\(brief(for: question))\n"
+        if !earlier.isEmpty { prompt += "\nEarlier in this conversation:\n\(earlier)\n" }
+        prompt += "\nQuestion: \(question)"
+        Task {
+            defer { isAnswering = false }
+            do {
+                let answer = try await Assistant.stream(instructions: Prompts.ask, prompt: prompt) { [weak self] text in
+                    self?.updateTurn(turn.id) { $0.answer = text }
+                }
+                updateTurn(turn.id) { $0.answer = answer; $0.done = true }
+            } catch {
+                updateTurn(turn.id) { $0.answer = Assistant.describe(error); $0.failed = true; $0.done = true }
+            }
+        }
+    }
+
+    nonisolated static func isFollowUp(_ question: String) -> Bool {
+        let lower = question.lowercased()
+        if ["and ", "what about", "how about", "why", "so "].contains(where: { lower.hasPrefix($0) }) { return true }
+        let words = Set(lower.split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init))
+        return !words.isDisjoint(with: ["it", "that", "this", "those", "them", "they", "it's", "its"])
+    }
+
+    func clearConversation() {
+        guard !isAnswering else { return }
+        conversation = []
+    }
+
+    private func updateTurn(_ id: UUID, _ change: (inout ChatTurn) -> Void) {
+        guard let index = conversation.firstIndex(where: { $0.id == id }) else { return }
+        change(&conversation[index])
+    }
+
+    func explain(_ app: AppUsage) {
+        guard aiReady, explanations[app.id].map({ $0.done }) ?? true else { return }
+        explanations[app.id] = AIText()
+        let facts = appFacts(app)
+        Task {
+            do {
+                let text = try await Assistant.stream(instructions: Prompts.explain, prompt: facts) { [weak self] text in
+                    self?.explanations[app.id]?.text = text
+                }
+                explanations[app.id] = AIText(text: text, done: true)
+            } catch {
+                explanations[app.id] = AIText(text: Assistant.describe(error), done: true, failed: true)
+            }
+        }
+    }
+
+    /// Writes a short summary of a stretch of history, at most every half hour per range.
+    func summarize(_ summary: HistorySummary) {
+        let key = summary.range.rawValue
+        guard aiReady, summary.recordedMinutes >= 10 else { return }
+        if let existing = summaries[key], !existing.failed, Date().timeIntervalSince(existing.at) < 1800 { return }
+        summaries[key] = AIText()
+        let facts = historyFacts(summary)
+        Task {
+            do {
+                let text = try await Assistant.stream(instructions: Prompts.summary, prompt: facts) { [weak self] text in
+                    self?.summaries[key]?.text = text
+                }
+                summaries[key] = AIText(text: text, done: true)
+            } catch {
+                summaries[key] = AIText(text: Assistant.describe(error), done: true, failed: true)
+            }
+        }
     }
 
     // MARK: Files
@@ -535,6 +840,7 @@ final class AppStore {
     private func maybeAutoScan(_ now: Date) {
         guard now.timeIntervalSince(lastAutoScanCheck) > 300 else { return }
         lastAutoScanCheck = now
+        maybeCheckForUpdates()
         // The first scan is always yours to start; after that it stays fresh on its own,
         // but only when the Mac is idle, cool and not low on battery.
         guard scanner == nil, let interval = settings.autoScan.interval, let report,
