@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// `KeepItChill --demo-shots <dir>` renders the README artwork from made-up sample data (never your own Mac):
-/// framed light and dark screenshots of every tab, plus a hero banner.
+/// framed light and dark screenshots of every tab, plus a product shot for the top of the README.
 @MainActor
 enum DemoShots {
     static func run(to directory: String) {
@@ -25,9 +25,10 @@ enum DemoShots {
             }
         }
 
-        if let front = NSImage(contentsOfFile: "\(raw)/overview-dark.png"),
-           let back = NSImage(contentsOfFile: "\(raw)/storage-light.png") {
-            render(HeroArt(front: front, back: back), size: CGSize(width: 1600, height: 860),
+        if let left = NSImage(contentsOfFile: "\(raw)/apps-light.png"),
+           let center = NSImage(contentsOfFile: "\(raw)/overview-dark.png"),
+           let right = NSImage(contentsOfFile: "\(raw)/storage-light.png") {
+            render(HeroArt(left: left, center: center, right: right), size: HeroArt.size,
                    appearance: .darkAqua, to: "\(directory)/hero.png")
         }
         exit(0)
@@ -69,9 +70,12 @@ private struct Framed: View {
     }
 }
 
+/// Three windows under a menu bar: the app's tabs, in light and dark, on a cool gradient.
 private struct HeroArt: View {
-    let front: NSImage
-    let back: NSImage
+    static let size = CGSize(width: 1600, height: 800)
+    let left: NSImage
+    let center: NSImage
+    let right: NSImage
 
     private func hex(_ value: UInt32) -> Color { Color(nsColor: NSColor(hex: value)) }
 
@@ -79,28 +83,17 @@ private struct HeroArt: View {
         ZStack(alignment: .topLeading) {
             LinearGradient(colors: [hex(0x070B14), hex(0x0D2460), hex(0x1C55F0)],
                            startPoint: .bottomLeading, endPoint: .topTrailing)
-            glow(hex(0x5CD3FF), opacity: 0.42, radius: 420).offset(x: 1020, y: -300)
-            glow(hex(0x8B6CFF), opacity: 0.34, radius: 420).offset(x: -260, y: 420)
+            glow(hex(0x5CD3FF), opacity: 0.4, radius: 460).offset(x: 1080, y: -360)
+            glow(hex(0x8B6CFF), opacity: 0.32, radius: 460).offset(x: -320, y: 300)
 
-            VStack(alignment: .leading, spacing: 22) {
-                BrandMark(size: 76)
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Keep It Chill")
-                        .font(.system(size: 72, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("System monitor and disk cleanup\nfor the macOS menu bar.")
-                        .font(.system(size: 30, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .lineSpacing(4)
-                }
-            }
-            .offset(x: 92, y: 250)
+            screenshot(left).scaleEffect(0.94).offset(x: 150, y: 116)
+            screenshot(right).scaleEffect(0.94).offset(x: 1050, y: 116)
+            screenshot(center).offset(x: 600, y: 52)
 
-            screenshot(back).offset(x: 1150, y: 118)
-            screenshot(front).offset(x: 708, y: 52)
-
-            MenuBarStrip(itemCenterX: 908)
+            MenuBarStrip(itemCenterX: 800)
         }
+        // The glows are larger than the canvas; pin the stack to the top-left instead of centring it.
+        .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
         .clipped()
     }
 
