@@ -60,7 +60,11 @@ if [[ $NOTARIZE == 1 ]]; then
   notarize "$DMG"
   xcrun stapler staple -q "$DMG"
   spctl --assess --type open --context context:primary-signature "$DMG"
+  # A fixed-name copy, so releases/latest/download/KeepItChill.dmg (the README's
+  # download button) always points at the newest release.
+  cp "$DMG" "$OUT/KeepItChill.dmg"
   echo "✓ $DMG is signed, notarized and ready to ship."
+  echo "  Upload both $DMG and $OUT/KeepItChill.dmg to the GitHub release."
 else
   echo "✓ $DMG is signed (not notarized)."
 fi
